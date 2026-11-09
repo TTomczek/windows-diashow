@@ -14,6 +14,7 @@ A focused, keyboard-friendly slideshow for Windows. Diashow plays images and vid
 - Configurable image duration, instant, fade, slide, Ken Burns, crossfade, zoom, cover, or blur dissolve transitions, and image preloading
 - Fullscreen mode with automatic control hiding
 - Previous/next navigation, video seeking, mute/unmute, and reveal-in-Explorer actions
+- Folder-specific playlists for photos and videos
 - English, German, and Spanish interface translations
 - Remembers the last folder and playback settings
 - Optional Windows Explorer context-menu and Start-menu integration through the installer
@@ -55,6 +56,12 @@ Move the mouse to reveal the playback controls. The settings panel lets you conf
 
 The media filter button cycles between images only, videos only, and both. Settings are stored in `%APPDATA%\diashow\settings.json`.
 
+### Playlists
+
+Open **Playlists** beside Settings to create, select, rename, or delete playlists for the current slideshow folder. Each item can belong to multiple playlists. The star beside **Reveal in explorer** toggles the current item's membership in the active playlist; right-click it to search and update membership in any playlist. Playlist memberships use paths relative to their folder, so playlists are scoped to that folder.
+
+An active playlist uses the configured playback order and media filter. In Settings, choose whether playback loops from the beginning of the playlist or continues through unlisted items before repeating it. Playlist data is stored in an unencrypted SQLite database at `%LOCALAPPDATA%\diashow\playlists.db`.
+
 ### Keyboard shortcuts
 
 | Key | Action |
@@ -67,7 +74,9 @@ The media filter button cycles between images only, videos only, and both. Setti
 | `M` | Mute or unmute the current video |
 | `E` | Reveal the current file in File Explorer |
 | `Q` | Show or hide the queue preview |
-| `Escape` | Close settings or exit fullscreen |
+| `S` | Add or remove the current item from the active playlist |
+| `F2` | Rename the focused playlist |
+| `Escape` | Close a menu or exit fullscreen |
 
 Video playback uses the Windows media stack. The formats available to play therefore depend on the codecs supported by the Windows installation.
 

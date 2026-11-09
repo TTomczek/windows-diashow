@@ -11,6 +11,7 @@ public sealed class AppSettingsTests
         Assert.Equal(5, settings.ImageDurationSeconds);
         Assert.Equal(PlaybackOrder.Filename, settings.Order);
         Assert.Equal(MediaFilter.Both, settings.MediaFilter);
+        Assert.Equal(PlaylistDepletionBehavior.LoopFromBeginning, settings.PlaylistDepletionBehavior);
         Assert.Equal(TransitionMode.Instant, settings.Transition);
         Assert.True(settings.PreloadEnabled);
         Assert.Equal(4, settings.PreloadCount);
@@ -28,6 +29,7 @@ public sealed class AppSettingsTests
             StartFullscreen = true,
             Order = PlaybackOrder.Random,
             MediaFilter = MediaFilter.Images,
+            PlaylistDepletionBehavior = PlaylistDepletionBehavior.ContinueWithUnlisted,
             Transition = TransitionMode.Fade,
             FadeDurationSeconds = 0.8,
             PreloadEnabled = false,
@@ -43,6 +45,7 @@ public sealed class AppSettingsTests
         Assert.Equal(expected.StartFullscreen, actual.StartFullscreen);
         Assert.Equal(expected.Order, actual.Order);
         Assert.Equal(expected.MediaFilter, actual.MediaFilter);
+        Assert.Equal(expected.PlaylistDepletionBehavior, actual.PlaylistDepletionBehavior);
         Assert.Equal(expected.Transition, actual.Transition);
         Assert.Equal(expected.FadeDurationSeconds, actual.FadeDurationSeconds);
         Assert.Equal(expected.PreloadEnabled, actual.PreloadEnabled);

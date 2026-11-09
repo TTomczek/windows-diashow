@@ -100,6 +100,9 @@ the principles.
 - `VideoFrameExtractor.cs` extracts timestamped video frames off the UI thread.
 - `Playlist.cs` owns playback ordering, filtering, navigation, and preload
   candidates.
+- `PlaylistStore.cs` owns folder-scoped playlist persistence in a SQLite
+  database under `%LOCALAPPDATA%\diashow`. Keep database operations off the WPF
+  dispatcher and preserve stable playlist IDs and relative item paths.
 - `MainWindow.xaml.cs` coordinates UI state, dispatcher updates, cancellation,
   playback timers, and folder loading.
 - `Localization.cs` owns the supported language dictionaries.

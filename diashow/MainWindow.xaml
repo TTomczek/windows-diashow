@@ -296,6 +296,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <Slider x:Name="VideoProgress" Grid.Row="0" Height="24" Margin="0,0,0,8"
                         Minimum="0" Maximum="1" SmallChange="10" LargeChange="10"
@@ -322,6 +323,81 @@
                     <Button x:Name="RevealButton" Style="{StaticResource IconButton}" Content="&#xE8B7;" FontFamily="Segoe MDL2 Assets"
                             ToolTip="Reveal in explorer" AutomationProperties.Name="Reveal current file in Explorer"
                             Click="RevealInExplorer_Click"/>
+                    <Button x:Name="StarButton" Style="{StaticResource IconButton}" Content="&#xE734;"
+                            FontFamily="Segoe MDL2 Assets" ToolTip="Add current item to the active playlist"
+                            AutomationProperties.Name="Add current item to the active playlist"
+                            Click="StarButton_Click" ContextMenuOpening="StarButton_ContextMenuOpening">
+                        <Button.ContextMenu>
+                            <ContextMenu x:Name="PlaylistMembershipMenu" StaysOpen="False"
+                                         Background="#FF1D1D24" Foreground="White"
+                                         BorderBrush="#88FFFFFF" BorderThickness="1" Padding="8">
+                                <ContextMenu.Template>
+                                    <ControlTemplate TargetType="ContextMenu">
+                                        <Border Background="{TemplateBinding Background}"
+                                                BorderBrush="{TemplateBinding BorderBrush}"
+                                                BorderThickness="{TemplateBinding BorderThickness}"
+                                                Padding="{TemplateBinding Padding}"
+                                                SnapsToDevicePixels="True">
+                                            <ScrollViewer Padding="0" CanContentScroll="True"
+                                                          HorizontalScrollBarVisibility="Disabled"
+                                                          VerticalScrollBarVisibility="Disabled">
+                                                <ItemsPresenter
+                                                    KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                            </ScrollViewer>
+                                        </Border>
+                                    </ControlTemplate>
+                                </ContextMenu.Template>
+                                <ContextMenu.ItemContainerStyle>
+                                    <Style TargetType="MenuItem">
+                                        <Setter Property="Padding" Value="0"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="MenuItem">
+                                                    <Border Background="#FF1D1D24">
+                                                        <ContentPresenter ContentSource="Header"
+                                                                          HorizontalAlignment="Stretch"
+                                                                          VerticalAlignment="Center"/>
+                                                    </Border>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ContextMenu.ItemContainerStyle>
+                                <StackPanel Width="280">
+                                    <TextBox x:Name="PlaylistSearchBox" Margin="0,0,0,8"
+                                             Foreground="White" Background="#FF101014"
+                                             BorderBrush="#88FFFFFF" CaretBrush="White"
+                                             ToolTip="Search playlists" TextChanged="PlaylistSearchBox_TextChanged"/>
+                                    <TextBlock x:Name="PlaylistChooserEmptyText" Foreground="#DDFFFFFF"
+                                               Text="There are no playlists in this folder."
+                                               TextWrapping="Wrap" Visibility="Collapsed" Margin="4,4,4,8"/>
+                                    <TextBlock x:Name="PlaylistChooserNoMatchesText" Foreground="#DDFFFFFF"
+                                               Text="No matching playlists."
+                                               TextWrapping="Wrap" Visibility="Collapsed" Margin="4,4,4,8"/>
+                                    <Button x:Name="CreatePlaylistFromChooserButton"
+                                            Style="{StaticResource OverlayButton}"
+                                            Content="Create playlist" Click="CreatePlaylistFromChooser_Click"
+                                            Visibility="Collapsed" Margin="0,0,0,8"/>
+                                    <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto"
+                                                  HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsControl x:Name="PlaylistChooserItems">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <CheckBox Content="{Binding Name}"
+                                                              IsChecked="{Binding IsMember, Mode=TwoWay}"
+                                                              AutomationProperties.Name="{Binding Name}"
+                                                              Foreground="White" Padding="5,3"
+                                                              HorizontalAlignment="Stretch"
+                                                              VerticalContentAlignment="Center"
+                                                              Click="PlaylistChooserItem_Changed"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                </StackPanel>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
                     <Button x:Name="FullscreenButton" Style="{StaticResource IconButton}" Content="&#xE740;" FontFamily="Segoe MDL2 Assets" ToolTip="Fullscreen"
                             AutomationProperties.Name="Toggle fullscreen" Click="Fullscreen_Click"/>
                 </StackPanel>
@@ -329,6 +405,9 @@
                     <Button x:Name="VideoToggle" Style="{StaticResource CompactIconButton}"
                             FontFamily="Segoe MDL2 Assets" ToolTip="Cycle media filter"
                             AutomationProperties.Name="Cycle media filter" Click="VideoToggle_Click"/>
+                    <Button x:Name="PlaylistButton" Style="{StaticResource CompactIconButton}" Content="&#xE8A5;"
+                            FontFamily="Segoe MDL2 Assets" ToolTip="Playlists"
+                            AutomationProperties.Name="Playlists" Click="PlaylistButton_Click"/>
                     <Button x:Name="SettingsButton" Style="{StaticResource CompactIconButton}" Content="&#xE713;"
                             FontFamily="Segoe MDL2 Assets" ToolTip="Settings"
                             AutomationProperties.Name="Settings" Click="Settings_Click"/>
@@ -349,6 +428,14 @@
                          AutomationProperties.Name="Image duration in seconds"
                          TextChanged="SettingsControl_Changed"
                          LostFocus="SettingsControl_LostFocus"/>
+                <TextBlock x:Name="PlaylistDepletionLabel" Text="When a playlist ends" Foreground="White"/>
+                <ComboBox x:Name="PlaylistDepletionBox" Margin="0,4,0,12"
+                          AutomationProperties.Name="When a playlist ends"
+                          SelectionChanged="SettingsControl_Changed">
+                    <ComboBoxItem x:Name="LoopPlaylistItem" Content="Loop playlist from beginning"/>
+                    <ComboBoxItem x:Name="ContinueWithUnlistedItem"
+                                  Content="Continue with items not in the playlist"/>
+                </ComboBox>
                 <TextBlock x:Name="PlaybackOrderLabel" Text="Playback order" Foreground="White"/>
                 <ComboBox x:Name="OrderBox" Margin="0,4,0,12"
                           AutomationProperties.Name="Playback order"
@@ -410,6 +497,8 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <TextBlock Text="Space" Foreground="White" Margin="0,2,16,2"/>
                     <TextBlock x:Name="PauseOrResumeShortcut" Grid.Column="1" Text="Pause or resume" Foreground="#FFCCCCCC" Margin="0,2" TextWrapping="Wrap"/>
@@ -429,6 +518,10 @@
                     <TextBlock x:Name="RevealShortcut" Grid.Row="7" Grid.Column="1" Text="Reveal current file in Explorer" Foreground="#FFCCCCCC" Margin="0,2" TextWrapping="Wrap"/>
                     <TextBlock Grid.Row="8" Text="Q" Foreground="White" Margin="0,2,16,2"/>
                     <TextBlock x:Name="QueuePreviewShortcut" Grid.Row="8" Grid.Column="1" Text="Show or hide queue preview" Foreground="#FFCCCCCC" Margin="0,2" TextWrapping="Wrap"/>
+                    <TextBlock Grid.Row="9" Text="F2" Foreground="White" Margin="0,2,16,2"/>
+                    <TextBlock x:Name="PlaylistRenameShortcut" Grid.Row="9" Grid.Column="1" Text="Rename the focused playlist" Foreground="#FFCCCCCC" Margin="0,2" TextWrapping="Wrap"/>
+                    <TextBlock Grid.Row="10" Text="S" Foreground="White" Margin="0,2,16,2"/>
+                    <TextBlock x:Name="FavoriteShortcut" Grid.Row="10" Grid.Column="1" Text="Add or remove the current item from the active playlist" Foreground="#FFCCCCCC" Margin="0,2" TextWrapping="Wrap"/>
                 </Grid>
                 <Button x:Name="ChooseFolderSettingsButton" Style="{StaticResource OverlayButton}" Content="Choose folder..." Click="ChooseFolder_Click" Margin="0,0,0,8"/>
                 <Button x:Name="CloseSettingsButton" Style="{StaticResource OverlayButton}" Content="Close" Click="SaveSettings_Click"/>
@@ -436,6 +529,150 @@
                            HorizontalAlignment="Center" Margin="0,12,0,0"/>
                 </StackPanel>
             </ScrollViewer>
+        </Border>
+
+        <Border x:Name="PlaylistPanel" Background="#F01D1D24" Padding="24"
+                Width="360" HorizontalAlignment="Right" VerticalAlignment="Top"
+                MaxHeight="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=ActualHeight}"
+                Visibility="Collapsed" Panel.ZIndex="4">
+            <StackPanel>
+                <Grid Margin="0,0,0,8">
+                    <TextBlock x:Name="ActivePlaylistName" Text="No playlist selected"
+                               Foreground="White" FontSize="22" TextWrapping="Wrap"
+                               MouseLeftButtonDown="ActivePlaylistName_MouseLeftButtonDown"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <TextBox x:Name="ActivePlaylistNameEditor" Visibility="Collapsed"
+                             AutomationProperties.Name="Playlist name"
+                             PreviewKeyDown="PlaylistNameEditor_KeyDown"
+                             LostKeyboardFocus="PlaylistNameEditor_LostKeyboardFocus"/>
+                </Grid>
+                <TextBlock x:Name="ActivePlaylistNameError" Foreground="#FFFF8C8C"
+                           TextWrapping="Wrap" Visibility="Collapsed" Margin="0,0,0,8"/>
+                <Button x:Name="CreatePlaylistButton" Style="{StaticResource OverlayButton}"
+                        Content="Create new playlist" HorizontalAlignment="Stretch"
+                        Click="CreatePlaylistButton_Click" Margin="0,0,0,8"/>
+                <TextBox x:Name="CreatePlaylistNameBox" Visibility="Collapsed"
+                         AutomationProperties.Name="Playlist name"
+                         PreviewKeyDown="PlaylistNameEditor_KeyDown"
+                         LostKeyboardFocus="PlaylistNameEditor_LostKeyboardFocus"/>
+                <TextBlock x:Name="CreatePlaylistNameError" Foreground="#FFFF8C8C"
+                           TextWrapping="Wrap" Visibility="Collapsed" Margin="0,4,0,8"/>
+                <TextBlock x:Name="PlaylistStorageUnavailableText" Foreground="#FFFF8C8C"
+                           TextWrapping="Wrap" Visibility="Collapsed" Margin="0,0,0,8"/>
+                <ListBox x:Name="PlaylistList" Margin="0,0,0,4"
+                         Background="Transparent" BorderThickness="0"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.CanContentScroll="True"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         PreviewMouseLeftButtonDown="PlaylistList_PreviewMouseLeftButtonDown"
+                         PreviewKeyDown="PlaylistList_PreviewKeyDown">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel/>
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Padding" Value="0"/>
+                            <Setter Property="Margin" Value="0,2"/>
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                            <Setter Property="Background" Value="Transparent"/>
+                            <Setter Property="BorderThickness" Value="0"/>
+                            <Setter Property="Focusable" Value="True"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border x:Name="ItemBorder" Background="Transparent"
+                                                BorderBrush="Transparent" BorderThickness="1"
+                                                CornerRadius="7" SnapsToDevicePixels="True">
+                                            <ContentPresenter
+                                                HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                                SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="ItemBorder" Property="Background" Value="#22FFFFFF"/>
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="ItemBorder" Property="BorderBrush" Value="#665C86C4"/>
+                                            </Trigger>
+                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                                <Setter TargetName="ItemBorder" Property="BorderBrush" Value="#AAFFFFFF"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border x:Name="PlaylistRow" MinHeight="40" Margin="2"
+                                    Background="Transparent" CornerRadius="6"
+                                    AutomationProperties.Name="{Binding Name}">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="PlaylistRowName" Text="{Binding Name}"
+                                               Foreground="White" VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis" Margin="10,6"
+                                               Grid.Row="0" Grid.Column="0"/>
+                                    <TextBox x:Name="PlaylistRowNameEditor" Grid.Row="0" Grid.Column="0"
+                                             Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                                             Visibility="Collapsed"
+                                             AutomationProperties.Name="{Binding Name}"
+                                             PreviewKeyDown="PlaylistNameEditor_KeyDown"
+                                             LostKeyboardFocus="PlaylistNameEditor_LostKeyboardFocus"/>
+                                    <Button x:Name="DeletePlaylistRowButton" Grid.Row="0" Grid.Column="1"
+                                            Style="{StaticResource CompactIconButton}" Width="32" Height="32"
+                                            Content="&#xE74D;" FontFamily="Segoe MDL2 Assets"
+                                            ToolTip="{Binding DeleteToolTip}"
+                                            AutomationProperties.Name="{Binding DeleteToolTip}"
+                                            Click="DeletePlaylist_Click" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="PlaylistRowNameError" Grid.Row="1" Grid.ColumnSpan="2"
+                                               Text="{Binding ValidationError}" Foreground="#FFFF8C8C"
+                                               TextWrapping="Wrap" Visibility="Collapsed" Margin="10,0,10,6"/>
+                                </Grid>
+                            </Border>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsEditing}" Value="True">
+                                    <Setter TargetName="PlaylistRowName" Property="Visibility" Value="Collapsed"/>
+                                    <Setter TargetName="PlaylistRowNameEditor" Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding HasValidationError}" Value="True">
+                                    <Setter TargetName="PlaylistRowNameError" Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                    <Setter TargetName="PlaylistRow" Property="Background" Value="#334B6F9F"/>
+                                </DataTrigger>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding IsActive}" Value="False"/>
+                                        <Condition Binding="{Binding RelativeSource={RelativeSource AncestorType=ListBoxItem}, Path=IsMouseOver}" Value="True"/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter TargetName="DeletePlaylistRowButton" Property="Visibility" Value="Visible"/>
+                                </MultiDataTrigger>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding IsActive}" Value="False"/>
+                                        <Condition Binding="{Binding RelativeSource={RelativeSource AncestorType=ListBoxItem}, Path=IsKeyboardFocusWithin}" Value="True"/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter TargetName="DeletePlaylistRowButton" Property="Visibility" Value="Visible"/>
+                                </MultiDataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </StackPanel>
         </Border>
     </Grid>
 </Window>

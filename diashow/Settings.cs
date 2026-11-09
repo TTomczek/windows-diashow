@@ -34,6 +34,12 @@ public enum MediaFilter
     Both
 }
 
+public enum PlaylistDepletionBehavior
+{
+    LoopFromBeginning,
+    ContinueWithUnlisted
+}
+
 public sealed class AppSettings
 {
     public string? Language { get; set; }
@@ -47,6 +53,8 @@ public sealed class AppSettings
     public bool PreloadEnabled { get; set; } = true;
     public int PreloadCount { get; set; } = 4;
     public bool QueuePreviewVisible { get; set; } = true;
+    public PlaylistDepletionBehavior PlaylistDepletionBehavior { get; set; } =
+        PlaylistDepletionBehavior.LoopFromBeginning;
     public string? LastFolder { get; set; }
 
     private static string FilePath =>

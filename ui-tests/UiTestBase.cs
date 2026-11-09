@@ -17,7 +17,8 @@ public abstract class UiTestBase : IDisposable
 
     protected UiTestBase(
         Func<(string Path, Action Cleanup)>? testDataFactory = null,
-        Action<AppSettings>? configureSettings = null)
+        Action<AppSettings>? configureSettings = null,
+        Action<string, string>? configurePlaylistStore = null)
     {
         var testData = testDataFactory?.Invoke();
         _cleanup = testData?.Cleanup;
@@ -41,6 +42,10 @@ public abstract class UiTestBase : IDisposable
         startInfo.Environment["APPDATA"] = _settingsDirectory;
         startInfo.Environment["DIASHOW_SETTINGS_PATH"] =
             Path.Combine(_settingsDirectory, "settings.json");
+        var playlistDatabasePath = Path.Combine(_settingsDirectory, "playlists.db");
+        startInfo.Environment["DIASHOW_PLAYLISTS_PATH"] = playlistDatabasePath;
+        if (testData is { } data)
+            configurePlaylistStore?.Invoke(data.Path, playlistDatabasePath);
         lock (LaunchLock)
         {
             var previousAppData = Environment.GetEnvironmentVariable("APPDATA");

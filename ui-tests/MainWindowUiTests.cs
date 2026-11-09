@@ -25,19 +25,14 @@ public sealed class MainWindowUiTests : UiTestBase
     {
         WaitUntil(() => HasName("1 / 2"), TimeSpan.FromSeconds(10));
 
-        var bounds = MainWindow.BoundingRectangle;
-        Mouse.MoveTo(
-            bounds.X + bounds.Width / 2,
-            bounds.Y + bounds.Height - 50);
-        WaitUntil(() => HasName("Pause"), TimeSpan.FromSeconds(2));
-        ClickButton("Pause");
-        ClickButton("Reveal in explorer");
+        MainWindow.SetForeground();
+        MainWindow.Focus();
+        Keyboard.Press(VirtualKeyShort.SPACE);
+        WaitUntil(() => HasName("Resume"), TimeSpan.FromSeconds(5));
+        Keyboard.Press(VirtualKeyShort.KEY_E);
         Thread.Sleep(1500);
         MainWindow.SetForeground();
         MainWindow.Focus();
-        Mouse.MoveTo(
-            bounds.X + bounds.Width / 2,
-            bounds.Y + bounds.Height - 50);
         Keyboard.Press(VirtualKeyShort.SPACE);
 
         WaitUntil(() => HasName("2 / 2"), TimeSpan.FromSeconds(10));
@@ -55,6 +50,63 @@ public sealed class MainWindowUiTests : UiTestBase
         MainWindow.Patterns.Window.Pattern.SetWindowVisualState(WindowVisualState.Normal);
         Assert.True(HasName("1 / 2"));
         WaitUntil(() => HasName("2 / 2"), TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public void Playlist_can_be_created_from_the_left_overlay()
+    {
+        WaitUntil(() => HasName("1 / 2"), TimeSpan.FromSeconds(10));
+        var bounds = MainWindow.BoundingRectangle;
+        Mouse.MoveTo(
+            bounds.X + bounds.Width / 2,
+            bounds.Y + bounds.Height - 50);
+        WaitUntil(() => HasName("Playlists"), TimeSpan.FromSeconds(2));
+        ClickButton("Playlists");
+        ClickButton("Create new playlist");
+
+        var editor = MainWindow.FindAllDescendants(cf => cf.ByName("Playlist name"))
+            .FirstOrDefault(element => !element.IsOffscreen && element.IsEnabled);
+        Assert.NotNull(editor);
+        MainWindow.SetForeground();
+        MainWindow.Focus();
+        editor.Focus();
+        Keyboard.Type("Favorites");
+        WaitUntil(() => editor.Patterns.Value.Pattern.Value == "Favorites", TimeSpan.FromSeconds(2));
+        Keyboard.Press(VirtualKeyShort.RETURN);
+
+        WaitUntil(() => HasName("Favorites"), TimeSpan.FromSeconds(5));
+        Assert.True(HasName("Create new playlist"));
+    }
+
+    [Fact]
+    public void S_shortcut_toggles_current_item_favorite_in_active_playlist()
+    {
+        WaitUntil(() => HasName("1 / 2"), TimeSpan.FromSeconds(10));
+        var bounds = MainWindow.BoundingRectangle;
+        Mouse.MoveTo(
+            bounds.X + bounds.Width / 2,
+            bounds.Y + bounds.Height - 50);
+        WaitUntil(() => HasName("Playlists"), TimeSpan.FromSeconds(2));
+        ClickButton("Playlists");
+        ClickButton("Create new playlist");
+
+        var editor = MainWindow.FindAllDescendants(cf => cf.ByName("Playlist name"))
+            .FirstOrDefault(element => !element.IsOffscreen && element.IsEnabled);
+        Assert.NotNull(editor);
+        MainWindow.SetForeground();
+        MainWindow.Focus();
+        editor.Focus();
+        Keyboard.Type("Favorites");
+        Keyboard.Press(VirtualKeyShort.RETURN);
+        WaitUntil(() => HasName("Favorites"), TimeSpan.FromSeconds(5));
+
+        MainWindow.SetForeground();
+        MainWindow.Focus();
+        Keyboard.Type("s");
+        WaitUntil(() => HasName("Remove current item from the active playlist"), TimeSpan.FromSeconds(5));
+
+        Keyboard.Type("s");
+        WaitUntil(() => HasName("Add current item to the active playlist"), TimeSpan.FromSeconds(5));
     }
 
     private bool HasName(string name) =>

@@ -1,16 +1,22 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Microsoft.Data.Sqlite;
 using Button = System.Windows.Controls.Button;
+using CheckBox = System.Windows.Controls.CheckBox;
 using Color = System.Windows.Media.Color;
 using Cursors = System.Windows.Input.Cursors;
 using FontFamily = System.Windows.Media.FontFamily;
@@ -18,9 +24,12 @@ using Forms = System.Windows.Forms;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
 using WpfImage = System.Windows.Controls.Image;
 using WpfBrushes = System.Windows.Media.Brushes;
+using WpfTextBox = System.Windows.Controls.TextBox;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using MouseEventArgs = System.Windows.Input.MouseEventArgs;
+using Orientation = System.Windows.Controls.Orientation;
 using Point = System.Windows.Point;
+using TextBoxBase = System.Windows.Controls.Primitives.TextBoxBase;
 
 namespace diashow;
 
@@ -41,7 +50,11 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _videoProgressTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _videoPreviewTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly DispatcherTimer _previewRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly DispatcherTimer _playlistClickTimer = new();
     private readonly UpdateManager? _updateManager;
+    private readonly PlaylistStore _playlistStore = new();
+    private readonly ObservableCollection<PlaylistUiEntry> _playlistEntries = [];
+    private readonly ObservableCollection<PlaylistUiEntry> _chooserEntries = [];
     private Playlist? _playlist;
     private CancellationTokenSource? _playbackCancellation;
     private PlaybackAdvanceGate _playbackAdvanceGate = new();
@@ -49,10 +62,19 @@ public partial class MainWindow : Window
     private MediaFolderMonitor? _folderMonitor;
     private string? _requestedPath;
     private string? _rootFolder;
+    private HashSet<string>? _activePlaylistMemberPaths;
+    private Guid? _activePlaylistId;
+    private Guid? _pendingPlaylistClickId;
+    private Guid? _editingPlaylistId;
+    private string? _editingOriginalName;
     private bool _paused;
     private bool _pausedByMinimize;
     private bool _currentVideoAudible;
     private bool _settingsUiReady;
+    private bool _playlistStoreAvailable;
+    private bool _editingActivePlaylistName;
+    private bool _refreshingPlaylistChooser;
+    private bool _committingPlaylistName;
     private string? _emptyMessageKey;
     private Point? _lastMousePosition;
     private DispatcherTimer? _gifTimer;
@@ -81,6 +103,11 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _updateManager = updateManager;
+        PlaylistList.ItemsSource = _playlistEntries;
+        PlaylistChooserItems.ItemsSource = CollectionViewSource.GetDefaultView(_chooserEntries);
+        _playlistClickTimer.Interval = TimeSpan.FromMilliseconds(GetDoubleClickTime());
+        _playlistClickTimer.Tick += PlaylistClickTimer_Tick;
+        SizeChanged += MainWindow_SizeChanged;
         _requestedPath = args.FirstOrDefault();
         _controlsTimer.Tick += (_, _) =>
         {
@@ -117,6 +144,7 @@ public partial class MainWindow : Window
     private void Window_Loaded(object sender, RoutedEventArgs e)
     {
         _lastMousePosition = Mouse.GetPosition(this);
+        UpdatePlaylistListHeight();
         _controlsTimer.Start();
         if (_settings.StartFullscreen) SetFullscreen(true);
         var input = ResolveInput(_requestedPath);
@@ -166,6 +194,11 @@ public partial class MainWindow : Window
         _settings.LastFolder = folder;
         _rootFolder = folder;
         _settings.Save();
+        SettingsPanel.Visibility = Visibility.Collapsed;
+        PlaylistPanel.Visibility = Visibility.Collapsed;
+        PlaylistPanel.IsEnabled = true;
+        PlaylistChooserItems.IsEnabled = true;
+        PlaylistMembershipMenu.IsOpen = false;
         _folderMonitor?.Dispose();
         _folderMonitor = new MediaFolderMonitor(folder);
         _folderMonitor.MediaAdded += FolderMonitor_MediaAdded;
@@ -175,6 +208,56 @@ public partial class MainWindow : Window
         _previewGeneration++;
         var playlist = new Playlist([], _settings.Order, _settings.MediaFilter, _settings.Direction);
         _playlist = playlist;
+        _activePlaylistId = null;
+        _activePlaylistMemberPaths = null;
+        _playlistStoreAvailable = false;
+        _playlistEntries.Clear();
+        _editingPlaylistId = null;
+        _editingOriginalName = null;
+        _editingActivePlaylistName = false;
+        ActivePlaylistNameEditor.Visibility = Visibility.Collapsed;
+        ActivePlaylistName.Visibility = Visibility.Visible;
+        ActivePlaylistNameError.Visibility = Visibility.Collapsed;
+        CreatePlaylistNameBox.Visibility = Visibility.Collapsed;
+        CreatePlaylistNameBox.Text = string.Empty;
+        CreatePlaylistNameError.Visibility = Visibility.Collapsed;
+        CreatePlaylistButton.Visibility = Visibility.Visible;
+        CancelPendingPlaylistClick();
+        try
+        {
+            var snapshot = await RunPlaylistStoreOperationAsync(
+                () => _playlistStore.LoadFolderAsync(folder, scanCancellation.Token),
+                scanCancellation.Token);
+            if (scanCancellation.IsCancellationRequested || _playlist != playlist)
+                return;
+
+            var activeMemberPaths = snapshot.ActivePlaylistId is null
+                ? null
+                : await Task.Run(() => new HashSet<string>(
+                    snapshot.ActiveRelativePaths.Select(path => PlaylistStore.GetAbsolutePath(folder, path)),
+                    StringComparer.OrdinalIgnoreCase), scanCancellation.Token);
+            if (scanCancellation.IsCancellationRequested || _playlist != playlist)
+                return;
+
+            _activePlaylistId = snapshot.ActivePlaylistId;
+            _activePlaylistMemberPaths = activeMemberPaths;
+            playlist.SetActivePlaylist(activeMemberPaths, _settings.PlaylistDepletionBehavior);
+            _playlistStoreAvailable = true;
+            UpdatePlaylistEntries(snapshot.Playlists, _activePlaylistId);
+        }
+        catch (OperationCanceledException) when (scanCancellation.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception exception) when (IsPlaylistStoreException(exception))
+        {
+            if (scanCancellation.IsCancellationRequested)
+                return;
+
+            playlist.SetActivePlaylist(null, _settings.PlaylistDepletionBehavior);
+            await ShowPlaylistStorageErrorAsync(exception);
+        }
+        UpdatePlaylistControls();
         UpdateQueuePreview();
         ImageView.Source = null;
         StopVideoProgress();
@@ -191,7 +274,10 @@ public partial class MainWindow : Window
             pending.Add(item);
             var isRequestedItem = startFile is not null &&
                 string.Equals(item.Path, startFile, StringComparison.OrdinalIgnoreCase);
-            if (!started && (startFile is null || isRequestedItem))
+            var belongsToStartupPlaylist = _activePlaylistId is null ||
+                _activePlaylistMemberPaths?.Contains(item.Path) == true;
+            if (!started &&
+                (startFile is not null ? isRequestedItem : belongsToStartupPlaylist))
             {
                 var initialItems = pending.ToArray();
                 pending.Clear();
@@ -252,7 +338,11 @@ public partial class MainWindow : Window
                 if (_playlist != playlist || scanCancellation.IsCancellationRequested)
                     return null;
 
-                return startFile is null ? playlist.StartRandom() : playlist.StartAt(startFile);
+                return startFile is null && _activePlaylistId is not null
+                    ? playlist.Next()
+                    : startFile is null
+                        ? playlist.StartRandom()
+                        : playlist.StartAt(startFile);
             });
             if (first is not null)
             {
@@ -263,9 +353,116 @@ public partial class MainWindow : Window
                 });
             }
             else
-                await Dispatcher.InvokeAsync(() => ShowMessage("NoMediaMessage"));
+                await Dispatcher.InvokeAsync(() => ShowMessage(
+                    _activePlaylistId is not null &&
+                    _settings.PlaylistDepletionBehavior == PlaylistDepletionBehavior.LoopFromBeginning
+                        ? "EmptyPlaylistMessage"
+                        : "NoMediaMessage"));
         }
     }
+
+    private void UpdatePlaylistEntries(IEnumerable<PlaylistSummary> playlists, Guid? activePlaylistId)
+    {
+        _playlistEntries.Clear();
+        foreach (var playlist in playlists.OrderBy(
+                     item => item.Name, StringComparer.CurrentCultureIgnoreCase))
+        {
+            _playlistEntries.Add(new PlaylistUiEntry(playlist)
+            {
+                IsActive = playlist.Id == activePlaylistId,
+                DeleteToolTip = Localization.Get("DeletePlaylist")
+            });
+        }
+
+        PlaylistList.SelectedItem = _playlistEntries.FirstOrDefault(item => item.Id == activePlaylistId);
+        if (!_editingActivePlaylistName)
+            ActivePlaylistName.Text = GetActivePlaylistName();
+        UpdatePlaylistControls();
+    }
+
+    private string GetActivePlaylistName() =>
+        _activePlaylistId is { } id
+            ? _playlistEntries.FirstOrDefault(item => item.Id == id)?.Name
+                ?? Localization.Get("NoPlaylistSelected")
+            : Localization.Get("NoPlaylistSelected");
+
+    private void UpdatePlaylistControls()
+    {
+        if (PlaylistPanel is null)
+            return;
+
+        PlaylistButton.IsEnabled = _rootFolder is not null;
+        StarButton.IsEnabled = _rootFolder is not null &&
+            _playlistStoreAvailable &&
+            _playlist?.Current is not null;
+        PlaylistStorageUnavailableText.Text = Localization.Get("PlaylistStorageUnavailable");
+        PlaylistStorageUnavailableText.Visibility =
+            _rootFolder is not null && !_playlistStoreAvailable
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        CreatePlaylistButton.IsEnabled = _playlistStoreAvailable;
+        PlaylistList.IsEnabled = _playlistStoreAvailable;
+        if (!_editingActivePlaylistName)
+            ActivePlaylistName.Text = GetActivePlaylistName();
+
+        var isMember = _activePlaylistId is not null &&
+            _playlist?.Current is { } current &&
+            _activePlaylistMemberPaths?.Contains(current.Path) == true;
+        SetButtonIcon(
+            StarButton,
+            isMember ? "\uE735" : "\uE734",
+            Localization.Get(isMember
+                ? "RemoveFromActivePlaylist"
+                : _activePlaylistId is null
+                    ? "AddToAnyPlaylist"
+                    : "AddToActivePlaylist"));
+        PlaylistSearchBox.ToolTip = Localization.Get("PlaylistSearch");
+        AutomationProperties.SetName(PlaylistSearchBox, Localization.Get("PlaylistSearch"));
+        AutomationProperties.SetName(PlaylistMembershipMenu, Localization.Get("PlaylistChooser"));
+        CreatePlaylistFromChooserButton.Content = Localization.Get("CreatePlaylistFromChooser");
+        PlaylistChooserEmptyText.Text = Localization.Get("NoPlaylists");
+        PlaylistChooserNoMatchesText.Text = Localization.Get("NoMatchingPlaylists");
+    }
+
+    private void UpdatePlaylistListHeight() =>
+        PlaylistList.MaxHeight = Math.Max(0, ActualHeight * 0.3);
+
+    private void MainWindow_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        UpdatePlaylistListHeight();
+
+    private async Task ShowPlaylistStorageErrorAsync(Exception exception)
+    {
+        var playlist = _playlist;
+        _playlistStoreAvailable = false;
+        _activePlaylistId = null;
+        _activePlaylistMemberPaths = null;
+        if (playlist is not null)
+            await playlist.SetActivePlaylistAsync(null, _settings.PlaylistDepletionBehavior);
+        if (_playlist != playlist)
+            return;
+
+        UpdatePlaylistSelection();
+        UpdateItemCounter();
+        UpdateQueuePreview();
+        PreloadUpcoming();
+        Debug.WriteLine($"Playlist database error: {exception}");
+        ShowToast(
+            Localization.Get("PlaylistStorageError"),
+            $"{Localization.Get("PlaylistStorageFallback")}\n{exception.Message}");
+        UpdatePlaylistControls();
+    }
+
+    private static bool IsPlaylistStoreException(Exception exception) =>
+        exception is SqliteException or CryptographicException or IOException or
+            UnauthorizedAccessException or InvalidOperationException or ArgumentException;
+
+    private static string GetPlaylistNameError(PlaylistNameException exception) =>
+        Localization.Get(exception.Error switch
+        {
+            PlaylistNameError.Empty => "PlaylistNameEmpty",
+            PlaylistNameError.TooLong => "PlaylistNameTooLong",
+            _ => "PlaylistNameDuplicate"
+        });
 
     private void FolderMonitor_MediaAdded(MediaItem item) =>
         Dispatcher.BeginInvoke(() =>
@@ -312,6 +509,7 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(VideoView, mediaName);
         UpdateItemCounter();
         UpdateQueuePreview();
+        UpdatePlaylistControls();
         if (item.Kind == MediaKind.Image)
         {
             VideoView.Stop();
@@ -798,6 +996,9 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_playlist?.Current is not null)
+            return;
+
         StopGif();
         StopVideoProgress();
         VideoView.Stop();
@@ -846,6 +1047,7 @@ public partial class MainWindow : Window
         UpdateVideoToggle();
         _playlist?.SetOptions(_settings.Order, _settings.MediaFilter, _settings.Direction);
         UpdateItemCounter();
+        UpdatePlaylistControls();
         if (_playlist?.Current is { } current &&
             !IsIncluded(current.Kind, _settings.MediaFilter))
             GoNext();
@@ -1064,9 +1266,15 @@ public partial class MainWindow : Window
         VersionLabel.Text = $"{Localization.Get("Version")}: {typeof(MainWindow).Assembly.GetName().Version?.ToString(3)}";
         SettingsButton.ToolTip = Localization.Get("Settings");
         AutomationProperties.SetName(SettingsButton, Localization.Get("Settings"));
+        PlaylistButton.ToolTip = Localization.Get("PlaylistButton");
+        AutomationProperties.SetName(PlaylistButton, Localization.Get("PlaylistButton"));
         SettingsTitle.Text = Localization.Get("Settings");
         ImageDurationLabel.Text = Localization.Get("ImageDuration");
         DurationBox.SetValue(AutomationProperties.NameProperty, Localization.Get("ImageDurationAutomation"));
+        PlaylistDepletionLabel.Text = Localization.Get("PlaylistDepletion");
+        PlaylistDepletionBox.SetValue(AutomationProperties.NameProperty, Localization.Get("PlaylistDepletion"));
+        LoopPlaylistItem.Content = Localization.Get("LoopPlaylist");
+        ContinueWithUnlistedItem.Content = Localization.Get("ContinueWithUnlisted");
         PlaybackOrderLabel.Text = Localization.Get("PlaybackOrder");
         OrderBox.SetValue(AutomationProperties.NameProperty, Localization.Get("PlaybackOrder"));
         FilenameOrderItem.Content = Localization.Get("FilenameOrder");
@@ -1099,6 +1307,8 @@ public partial class MainWindow : Window
         MediaShortcut.Text = Localization.Get("CycleMedia");
         MuteShortcut.Text = Localization.Get("MuteVideo");
         CloseShortcut.Text = Localization.Get("CloseSettings");
+        FavoriteShortcut.Text = Localization.Get("ToggleFavoriteShortcut");
+        PlaylistRenameShortcut.Text = Localization.Get("RenamePlaylistShortcut");
         RevealShortcut.Text = Localization.Get("RevealCurrent");
         QueuePreviewShortcut.Text = Localization.Get("ToggleQueuePreview");
         AccessToastDismissHint.Text = Localization.Get("PressToDismiss");
@@ -1109,6 +1319,19 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(QueuePreviousButton, Localization.Get("PreviousPreview"));
         QueueNextButton.ToolTip = Localization.Get("NextPreview");
         AutomationProperties.SetName(QueueNextButton, Localization.Get("NextPreview"));
+        CreatePlaylistButton.Content = Localization.Get("CreateNewPlaylist");
+        CreatePlaylistButton.SetValue(AutomationProperties.NameProperty, Localization.Get("CreateNewPlaylist"));
+        CreatePlaylistNameBox.SetValue(AutomationProperties.NameProperty, Localization.Get("PlaylistName"));
+        ActivePlaylistNameEditor.SetValue(AutomationProperties.NameProperty, Localization.Get("PlaylistName"));
+        PlaylistSearchBox.ToolTip = Localization.Get("PlaylistSearch");
+        AutomationProperties.SetName(PlaylistSearchBox, Localization.Get("PlaylistSearch"));
+        AutomationProperties.SetName(PlaylistMembershipMenu, Localization.Get("PlaylistChooser"));
+        CreatePlaylistFromChooserButton.Content = Localization.Get("CreatePlaylistFromChooser");
+        PlaylistChooserEmptyText.Text = Localization.Get("NoPlaylists");
+        PlaylistChooserNoMatchesText.Text = Localization.Get("NoMatchingPlaylists");
+        PlaylistStorageUnavailableText.Text = Localization.Get("PlaylistStorageUnavailable");
+        foreach (var entry in _playlistEntries)
+            entry.DeleteToolTip = Localization.Get("DeletePlaylist");
         SetButtonIcon(PreviousButton, "\uE100", Localization.Get("PreviousItem"));
         SetButtonIcon(NextButton, "\uE101", Localization.Get("NextItem"));
         SetButtonIcon(RevealButton, "\uE8B7", Localization.Get("Reveal"));
@@ -1127,6 +1350,7 @@ public partial class MainWindow : Window
             _ => 0
         };
         UpdateVideoToggle();
+        UpdatePlaylistControls();
     }
 
     private void UpdateItemCounter()
@@ -1151,6 +1375,8 @@ public partial class MainWindow : Window
             _ => 0
         };
         DirectionBox.SelectedIndex = _settings.Direction == SortDirection.Descending ? 1 : 0;
+        PlaylistDepletionBox.SelectedIndex =
+            _settings.PlaylistDepletionBehavior == PlaylistDepletionBehavior.ContinueWithUnlisted ? 1 : 0;
         TransitionBox.SelectedIndex = _settings.Transition switch
         {
             TransitionMode.Fade => 1,
@@ -1191,6 +1417,9 @@ public partial class MainWindow : Window
             MediaFilter.Videos => kind == MediaKind.Video,
             _ => true
         };
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
 
     private void Window_MouseMove(object sender, MouseEventArgs e)
     {
@@ -1241,7 +1470,11 @@ public partial class MainWindow : Window
 
     private void Window_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.OriginalSource is Button && e.Key is not (Key.Left or Key.Right or Key.Q))
+        if (e.OriginalSource is TextBoxBase)
+            return;
+
+        if (e.OriginalSource is Button &&
+            e.Key is not (Key.Left or Key.Right or Key.Q or Key.S or Key.Escape))
             return;
         switch (e.Key)
         {
@@ -1251,10 +1484,12 @@ public partial class MainWindow : Window
             case Key.F: SetFullscreen(WindowStyle != WindowStyle.None); break;
             case Key.V: ToggleMediaFilter(); break;
             case Key.M: ToggleAudio(); break;
+            case Key.S: StarButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); break;
             case Key.E: RevealCurrentInExplorer(); break;
             case Key.Q: ToggleQueuePreview(); break;
             case Key.Escape:
                 if (SettingsPanel.Visibility == Visibility.Visible) SettingsPanel.Visibility = Visibility.Collapsed;
+                else if (PlaylistPanel.Visibility == Visibility.Visible) PlaylistPanel.Visibility = Visibility.Collapsed;
                 else if (WindowStyle == WindowStyle.None) SetFullscreen(false);
                 break;
         }
@@ -1605,8 +1840,708 @@ public partial class MainWindow : Window
     }
 
     private void Settings_Click(object sender, RoutedEventArgs e) =>
-        SettingsPanel.Visibility = SettingsPanel.Visibility == Visibility.Visible
-            ? Visibility.Collapsed : Visibility.Visible;
+        ToggleSettingsPanel();
+
+    private void ToggleSettingsPanel()
+    {
+        var open = SettingsPanel.Visibility != Visibility.Visible;
+        SettingsPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        if (open)
+            PlaylistPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void PlaylistButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_rootFolder is null)
+            return;
+
+        var open = PlaylistPanel.Visibility != Visibility.Visible;
+        PlaylistPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        if (open)
+            SettingsPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void PlaylistClickTimer_Tick(object? sender, EventArgs e)
+    {
+        _playlistClickTimer.Stop();
+        if (_pendingPlaylistClickId is not { } playlistId)
+            return;
+
+        _pendingPlaylistClickId = null;
+        _ = SelectPlaylistAsync(playlistId == _activePlaylistId ? null : playlistId);
+    }
+
+    private void CancelPendingPlaylistClick()
+    {
+        _playlistClickTimer.Stop();
+        _pendingPlaylistClickId = null;
+    }
+
+    private void PlaylistList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var source = e.OriginalSource as DependencyObject;
+        if (FindVisualAncestor<Button>(source) is not null)
+        {
+            CancelPendingPlaylistClick();
+            return;
+        }
+
+        var item = FindVisualAncestor<ListBoxItem>(source);
+        if (item?.DataContext is not PlaylistUiEntry entry)
+            return;
+
+        if (e.ClickCount > 1)
+        {
+            CancelPendingPlaylistClick();
+            PlaylistList.SelectedItem = _playlistEntries.FirstOrDefault(
+                playlist => playlist.Id == _activePlaylistId);
+            BeginPlaylistRename(entry, editActiveHeader: false);
+            e.Handled = true;
+            return;
+        }
+
+        CancelPendingPlaylistClick();
+        _pendingPlaylistClickId = entry.Id;
+        _playlistClickTimer.Start();
+    }
+
+    private void PlaylistList_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.OriginalSource is WpfTextBox)
+            return;
+
+        if (e.Key == Key.F2 && PlaylistList.SelectedItem is PlaylistUiEntry renameEntry)
+        {
+            BeginPlaylistRename(renameEntry, editActiveHeader: false);
+            e.Handled = true;
+        }
+        else if ((e.Key is Key.Enter or Key.Return) &&
+                 PlaylistList.SelectedItem is PlaylistUiEntry selectEntry)
+        {
+            CancelPendingPlaylistClick();
+            _ = SelectPlaylistAsync(selectEntry.Id == _activePlaylistId ? null : selectEntry.Id);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Delete && PlaylistList.SelectedItem is PlaylistUiEntry deleteEntry)
+        {
+            if (deleteEntry.Id != _activePlaylistId)
+                _ = DeletePlaylistAsync(deleteEntry);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            PlaylistPanel.Visibility = Visibility.Collapsed;
+            e.Handled = true;
+        }
+    }
+
+    private void ActivePlaylistName_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 2 || _activePlaylistId is not { } activeId)
+            return;
+
+        var entry = _playlistEntries.FirstOrDefault(playlist => playlist.Id == activeId);
+        if (entry is null)
+            return;
+
+        BeginPlaylistRename(entry, editActiveHeader: true);
+        e.Handled = true;
+    }
+
+    private async Task SelectPlaylistAsync(Guid? playlistId)
+    {
+        if (_committingPlaylistName || !_playlistStoreAvailable || _rootFolder is null)
+            return;
+
+        var folder = _rootFolder;
+        var currentPlaylist = _playlist;
+        PlaylistPanel.IsEnabled = false;
+        try
+        {
+            var memberPaths = await RunPlaylistStoreOperationAsync(async () =>
+            {
+                HashSet<string>? paths = null;
+                if (playlistId is { } id)
+                {
+                    var relativePaths = await _playlistStore.GetMembershipsAsync(folder, id);
+                    paths = new HashSet<string>(
+                        relativePaths.Select(path => PlaylistStore.GetAbsolutePath(folder, path)),
+                        StringComparer.OrdinalIgnoreCase);
+                }
+
+                await _playlistStore.SetActivePlaylistAsync(folder, playlistId);
+                return paths;
+            });
+            if (_rootFolder != folder || _playlist != currentPlaylist)
+                return;
+
+            if (currentPlaylist is not null)
+                await currentPlaylist.SetActivePlaylistAsync(
+                    memberPaths, _settings.PlaylistDepletionBehavior);
+            if (_rootFolder != folder || _playlist != currentPlaylist)
+                return;
+
+            var shouldStartPlayback = playlistId is null && currentPlaylist?.Current is null;
+            var firstItem = shouldStartPlayback ? currentPlaylist?.Next() : null;
+            _activePlaylistId = playlistId;
+            _activePlaylistMemberPaths = memberPaths;
+            UpdatePlaylistSelection();
+            if (shouldStartPlayback)
+            {
+                if (firstItem is null)
+                    ShowMessage("NoMediaMessage");
+                else
+                {
+                    EmptyState.Visibility = Visibility.Collapsed;
+                    ShowItem(firstItem);
+                }
+            }
+            UpdateItemCounter();
+            UpdateQueuePreview();
+            UpdatePlaylistControls();
+            PreloadUpcoming();
+            PlaylistPanel.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception exception) when (IsPlaylistStoreException(exception))
+        {
+            if (_rootFolder == folder && _playlist == currentPlaylist)
+                await ShowPlaylistStorageErrorAsync(exception);
+        }
+        finally
+        {
+            if (_playlist == currentPlaylist)
+                PlaylistPanel.IsEnabled = true;
+        }
+    }
+
+    private static Task<T> RunPlaylistStoreOperationAsync<T>(
+        Func<Task<T>> operation,
+        CancellationToken cancellationToken = default) =>
+        Task.Run(operation, cancellationToken);
+
+    private static Task RunPlaylistStoreOperationAsync(
+        Func<Task> operation,
+        CancellationToken cancellationToken = default) =>
+        Task.Run(operation, cancellationToken);
+
+    private void UpdatePlaylistSelection()
+    {
+        foreach (var entry in _playlistEntries)
+            entry.IsActive = entry.Id == _activePlaylistId;
+        PlaylistList.SelectedItem = _playlistEntries.FirstOrDefault(
+            entry => entry.Id == _activePlaylistId);
+        ActivePlaylistName.Text = GetActivePlaylistName();
+    }
+
+    private static T? FindVisualAncestor<T>(DependencyObject? element)
+        where T : DependencyObject
+    {
+        while (element is not null)
+        {
+            if (element is T ancestor)
+                return ancestor;
+            element = VisualTreeHelper.GetParent(element);
+        }
+        return null;
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject parent)
+        where T : DependencyObject
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is T match)
+                return match;
+            if (FindVisualChild<T>(child) is { } descendant)
+                return descendant;
+        }
+        return null;
+    }
+
+    private void CreatePlaylistButton_Click(object sender, RoutedEventArgs e) =>
+        BeginCreatePlaylist();
+
+    private void CreatePlaylistFromChooser_Click(object sender, RoutedEventArgs e)
+    {
+        PlaylistMembershipMenu.IsOpen = false;
+        SettingsPanel.Visibility = Visibility.Collapsed;
+        PlaylistPanel.Visibility = Visibility.Visible;
+        BeginCreatePlaylist();
+    }
+
+    private void BeginCreatePlaylist()
+    {
+        if (_committingPlaylistName || !_playlistStoreAvailable || _rootFolder is null)
+            return;
+
+        CancelPendingPlaylistClick();
+        CancelPlaylistNameEdit();
+        _editingPlaylistId = null;
+        _editingActivePlaylistName = false;
+        _editingOriginalName = null;
+        ActivePlaylistNameError.Visibility = Visibility.Collapsed;
+        CreatePlaylistNameError.Visibility = Visibility.Collapsed;
+        CreatePlaylistButton.Visibility = Visibility.Collapsed;
+        CreatePlaylistNameBox.Text = string.Empty;
+        CreatePlaylistNameBox.Visibility = Visibility.Visible;
+        Dispatcher.BeginInvoke(() =>
+        {
+            CreatePlaylistNameBox.Focus();
+            Keyboard.Focus(CreatePlaylistNameBox);
+        }, DispatcherPriority.Input);
+    }
+
+    private void BeginPlaylistRename(PlaylistUiEntry entry, bool editActiveHeader)
+    {
+        if (_committingPlaylistName || !_playlistStoreAvailable)
+            return;
+
+        CancelPendingPlaylistClick();
+        CancelPlaylistNameEdit();
+        _editingPlaylistId = entry.Id;
+        _editingOriginalName = entry.Name;
+        _editingActivePlaylistName = editActiveHeader;
+        entry.ValidationError = string.Empty;
+        entry.IsEditing = !editActiveHeader;
+        ActivePlaylistNameError.Visibility = Visibility.Collapsed;
+        if (editActiveHeader)
+        {
+            ActivePlaylistName.Visibility = Visibility.Collapsed;
+            ActivePlaylistNameEditor.Text = entry.Name;
+            ActivePlaylistNameEditor.Visibility = Visibility.Visible;
+            Dispatcher.BeginInvoke(() =>
+            {
+                ActivePlaylistNameEditor.Focus();
+                ActivePlaylistNameEditor.SelectAll();
+            }, DispatcherPriority.Input);
+        }
+        else
+        {
+            PlaylistList.SelectedItem = _playlistEntries.FirstOrDefault(
+                playlist => playlist.Id == _activePlaylistId);
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (PlaylistList.ItemContainerGenerator.ContainerFromItem(entry) is not ListBoxItem container)
+                    return;
+                var editor = FindVisualChild<WpfTextBox>(container);
+                editor?.Focus();
+                editor?.SelectAll();
+            }, DispatcherPriority.Input);
+        }
+    }
+
+    private void PlaylistNameEditor_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not WpfTextBox editor)
+            return;
+
+        if (e.Key is Key.Enter or Key.Return)
+        {
+            e.Handled = true;
+            _ = CommitPlaylistNameAsync(editor);
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            CancelPlaylistNameEdit();
+        }
+    }
+
+    private void PlaylistNameEditor_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (!_committingPlaylistName)
+            CancelPlaylistNameEdit();
+    }
+
+    private async Task CommitPlaylistNameAsync(WpfTextBox editor)
+    {
+        if (_committingPlaylistName || !_playlistStoreAvailable || _rootFolder is null)
+            return;
+
+        var folder = _rootFolder;
+        var currentPlaylist = _playlist;
+        var name = editor.Text;
+        _committingPlaylistName = true;
+        try
+        {
+            if (ReferenceEquals(editor, CreatePlaylistNameBox))
+            {
+                var created = await RunPlaylistStoreOperationAsync(
+                    () => _playlistStore.CreatePlaylistAsync(folder, name));
+                if (_rootFolder != folder || _playlist != currentPlaylist)
+                    return;
+
+                var memberPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (currentPlaylist is not null)
+                    await currentPlaylist.SetActivePlaylistAsync(
+                        memberPaths, _settings.PlaylistDepletionBehavior);
+                if (_rootFolder != folder || _playlist != currentPlaylist)
+                    return;
+
+                _activePlaylistId = created.Id;
+                _activePlaylistMemberPaths = memberPaths;
+                var summaries = _playlistEntries
+                    .Select(entry => new PlaylistSummary(entry.Id, entry.Name))
+                    .Append(created)
+                    .ToArray();
+                UpdatePlaylistEntries(summaries, _activePlaylistId);
+                CreatePlaylistNameBox.Visibility = Visibility.Collapsed;
+                CreatePlaylistNameError.Visibility = Visibility.Collapsed;
+                CreatePlaylistButton.Visibility = Visibility.Visible;
+                CreatePlaylistNameBox.Text = string.Empty;
+                UpdateItemCounter();
+                UpdateQueuePreview();
+                PreloadUpcoming();
+                return;
+            }
+
+            if (_editingPlaylistId is not { } playlistId)
+                return;
+
+            var renamed = await RunPlaylistStoreOperationAsync(
+                () => _playlistStore.RenamePlaylistAsync(folder, playlistId, name));
+            if (_rootFolder != folder || _playlist != currentPlaylist)
+                return;
+            _editingPlaylistId = null;
+            _editingOriginalName = null;
+            _editingActivePlaylistName = false;
+            ActivePlaylistNameEditor.Visibility = Visibility.Collapsed;
+            ActivePlaylistName.Visibility = Visibility.Visible;
+            ActivePlaylistNameError.Visibility = Visibility.Collapsed;
+            var entryToRename = _playlistEntries.FirstOrDefault(entry => entry.Id == playlistId);
+            if (entryToRename is not null)
+            {
+                entryToRename.Name = renamed.Name;
+                entryToRename.ValidationError = string.Empty;
+                entryToRename.IsEditing = false;
+            }
+
+            var summariesAfterRename = _playlistEntries
+                .Select(entry => new PlaylistSummary(entry.Id, entry.Name))
+                .ToArray();
+            UpdatePlaylistEntries(summariesAfterRename, _activePlaylistId);
+        }
+        catch (PlaylistNameException exception)
+        {
+            if (_rootFolder != folder || _playlist != currentPlaylist)
+                return;
+
+            var message = GetPlaylistNameError(exception);
+            if (ReferenceEquals(editor, CreatePlaylistNameBox))
+            {
+                CreatePlaylistNameError.Text = message;
+                CreatePlaylistNameError.Visibility = Visibility.Visible;
+            }
+            else if (_editingActivePlaylistName)
+            {
+                ActivePlaylistNameError.Text = message;
+                ActivePlaylistNameError.Visibility = Visibility.Visible;
+            }
+            else if (_editingPlaylistId is { } id &&
+                     _playlistEntries.FirstOrDefault(entry => entry.Id == id) is { } entry)
+            {
+                entry.ValidationError = message;
+            }
+        }
+        catch (Exception exception) when (IsPlaylistStoreException(exception))
+        {
+            if (_rootFolder == folder && _playlist == currentPlaylist)
+                await ShowPlaylistStorageErrorAsync(exception);
+        }
+        finally
+        {
+            _committingPlaylistName = false;
+        }
+    }
+
+    private void CancelPlaylistNameEdit()
+    {
+        if (_committingPlaylistName)
+            return;
+
+        if (CreatePlaylistNameBox.Visibility == Visibility.Visible)
+        {
+            CreatePlaylistNameBox.Visibility = Visibility.Collapsed;
+            CreatePlaylistNameBox.Text = string.Empty;
+            CreatePlaylistNameError.Visibility = Visibility.Collapsed;
+            CreatePlaylistButton.Visibility = Visibility.Visible;
+        }
+
+        if (_editingPlaylistId is { } id &&
+            _playlistEntries.FirstOrDefault(entry => entry.Id == id) is { } entry)
+        {
+            entry.Name = _editingOriginalName ?? entry.Name;
+            entry.ValidationError = string.Empty;
+            entry.IsEditing = false;
+        }
+
+        _editingPlaylistId = null;
+        _editingOriginalName = null;
+        _editingActivePlaylistName = false;
+        ActivePlaylistNameEditor.Visibility = Visibility.Collapsed;
+        ActivePlaylistNameError.Visibility = Visibility.Collapsed;
+        ActivePlaylistName.Visibility = Visibility.Visible;
+        ActivePlaylistName.Text = GetActivePlaylistName();
+    }
+
+    private async Task DeletePlaylistAsync(PlaylistUiEntry entry)
+    {
+        if (_committingPlaylistName || !_playlistStoreAvailable ||
+            _rootFolder is null || entry.Id == _activePlaylistId)
+            return;
+
+        if (!ConfirmPlaylistDeletion(entry.Name))
+            return;
+
+        var folder = _rootFolder;
+        var currentPlaylist = _playlist;
+        try
+        {
+            await RunPlaylistStoreOperationAsync(
+                () => _playlistStore.DeletePlaylistAsync(folder, entry.Id));
+            if (_rootFolder != folder || _playlist != currentPlaylist ||
+                entry.Id == _activePlaylistId)
+                return;
+
+            _playlistEntries.Remove(entry);
+            UpdatePlaylistControls();
+        }
+        catch (Exception exception) when (IsPlaylistStoreException(exception))
+        {
+            if (_rootFolder == folder && _playlist == currentPlaylist)
+                await ShowPlaylistStorageErrorAsync(exception);
+        }
+    }
+
+    private bool ConfirmPlaylistDeletion(string name)
+    {
+        var dialog = new Window
+        {
+            Owner = this,
+            Title = Localization.Get("DeletePlaylist"),
+            Width = 420,
+            Height = 170,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ShowInTaskbar = false
+        };
+        var content = new StackPanel { Margin = new Thickness(18) };
+        content.Children.Add(new TextBlock
+        {
+            Text = Localization.Get("DeletePlaylistConfirmation", name),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 18)
+        });
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        var confirmButton = new Button
+        {
+            Content = Localization.Get("Yes"),
+            MinWidth = 80,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        confirmButton.Click += (_, _) => dialog.DialogResult = true;
+        var cancelButton = new Button
+        {
+            Content = Localization.Get("No"),
+            IsDefault = true,
+            IsCancel = true,
+            MinWidth = 80
+        };
+        buttons.Children.Add(confirmButton);
+        buttons.Children.Add(cancelButton);
+        content.Children.Add(buttons);
+        dialog.Content = content;
+        return dialog.ShowDialog() == true;
+    }
+
+    private void DeletePlaylist_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: PlaylistUiEntry entry })
+            _ = DeletePlaylistAsync(entry);
+    }
+
+    private async void StarButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activePlaylistId is not { } playlistId ||
+            _rootFolder is null ||
+            _playlist?.Current is not { } current ||
+            !_playlistStoreAvailable)
+            return;
+
+        var isMember = _activePlaylistMemberPaths?.Contains(current.Path) == true;
+        var newMembership = !isMember;
+        var folder = _rootFolder;
+        var currentPlaylist = _playlist;
+        var currentPath = current.Path;
+        StarButton.IsEnabled = false;
+        try
+        {
+            var relativePath = PlaylistStore.GetRelativePath(folder, currentPath);
+            await RunPlaylistStoreOperationAsync(
+                () => _playlistStore.SetMembershipAsync(
+                    folder, playlistId, relativePath, newMembership));
+            if (_rootFolder != folder || _playlist != currentPlaylist ||
+                _playlist?.Current?.Path != currentPath || _activePlaylistId != playlistId)
+                return;
+
+            if (newMembership)
+                _activePlaylistMemberPaths?.Add(currentPath);
+            else
+                _activePlaylistMemberPaths?.Remove(currentPath);
+            if (currentPlaylist is not null)
+                await currentPlaylist.SetActivePlaylistMembershipAsync(currentPath, newMembership);
+                if (_rootFolder != folder || _playlist != currentPlaylist ||
+                    _playlist?.Current?.Path != currentPath || _activePlaylistId != playlistId)
+                    return;
+
+                UpdatePlaylistControls();
+            UpdateItemCounter();
+            UpdateQueuePreview();
+            PreloadUpcoming();
+        }
+        catch (Exception exception) when (IsPlaylistStoreException(exception))
+        {
+            if (_rootFolder == folder && _playlist == currentPlaylist)
+                await ShowPlaylistStorageErrorAsync(exception);
+        }
+        finally
+        {
+            UpdatePlaylistControls();
+        }
+    }
+
+    private async void StarButton_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        e.Handled = true;
+        if (!_playlistStoreAvailable ||
+            _rootFolder is null ||
+            _playlist?.Current is not { } current)
+            return;
+
+        var folder = _rootFolder;
+        var currentPlaylist = _playlist;
+        var currentPath = current.Path;
+        try
+        {
+            var relativePath = PlaylistStore.GetRelativePath(folder, currentPath);
+            var memberships = await RunPlaylistStoreOperationAsync(
+                () => _playlistStore.GetMembershipsForItemAsync(folder, relativePath));
+            if (_rootFolder != folder || _playlist != currentPlaylist ||
+                _playlist?.Current?.Path != currentPath)
+                return;
+
+            _refreshingPlaylistChooser = true;
+            _chooserEntries.Clear();
+            foreach (var entry in _playlistEntries)
+            {
+                _chooserEntries.Add(new PlaylistUiEntry(
+                    new PlaylistSummary(entry.Id, entry.Name))
+                {
+                    IsMember = memberships.Contains(entry.Id)
+                });
+            }
+            PlaylistSearchBox.Text = string.Empty;
+            _refreshingPlaylistChooser = false;
+            FilterPlaylistChooser();
+            PlaylistMembershipMenu.PlacementTarget = StarButton;
+            PlaylistMembershipMenu.IsOpen = true;
+        }
+        catch (Exception exception) when (IsPlaylistStoreException(exception))
+        {
+            _refreshingPlaylistChooser = false;
+            if (_rootFolder == folder && _playlist == currentPlaylist)
+                await ShowPlaylistStorageErrorAsync(exception);
+        }
+    }
+
+    private void PlaylistSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_refreshingPlaylistChooser)
+            FilterPlaylistChooser();
+    }
+
+    private void FilterPlaylistChooser()
+    {
+        var view = CollectionViewSource.GetDefaultView(_chooserEntries);
+        var search = PlaylistSearchBox.Text.Trim();
+        view.Filter = item => item is PlaylistUiEntry entry &&
+            (search.Length == 0 ||
+             entry.Name.Contains(search, StringComparison.CurrentCultureIgnoreCase));
+        view.Refresh();
+        PlaylistChooserEmptyText.Visibility = _chooserEntries.Count == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        PlaylistChooserNoMatchesText.Visibility = _chooserEntries.Count > 0 && view.IsEmpty
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        PlaylistChooserItems.Visibility = _chooserEntries.Count == 0
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+        CreatePlaylistFromChooserButton.Visibility = _chooserEntries.Count == 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private async void PlaylistChooserItem_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_refreshingPlaylistChooser ||
+            sender is not CheckBox { DataContext: PlaylistUiEntry entry } ||
+            _rootFolder is null ||
+            _playlist?.Current is not { } current)
+            return;
+
+        var newMembership = entry.IsMember;
+        var currentPlaylist = _playlist;
+        var folder = _rootFolder;
+        var currentPath = current.Path;
+        PlaylistChooserItems.IsEnabled = false;
+        try
+        {
+            var relativePath = PlaylistStore.GetRelativePath(folder, currentPath);
+            await RunPlaylistStoreOperationAsync(
+                () => _playlistStore.SetMembershipAsync(folder, entry.Id, relativePath, newMembership));
+            if (_rootFolder != folder || _playlist != currentPlaylist ||
+                _playlist?.Current?.Path != currentPath)
+                return;
+
+            if (_activePlaylistId == entry.Id)
+            {
+                if (newMembership)
+                    _activePlaylistMemberPaths?.Add(currentPath);
+                else
+                    _activePlaylistMemberPaths?.Remove(currentPath);
+                if (currentPlaylist is not null)
+                    await currentPlaylist.SetActivePlaylistMembershipAsync(currentPath, newMembership);
+                if (_rootFolder != folder || _playlist != currentPlaylist ||
+                    _playlist?.Current?.Path != currentPath || _activePlaylistId != entry.Id)
+                    return;
+
+                UpdateItemCounter();
+                UpdateQueuePreview();
+                PreloadUpcoming();
+                UpdatePlaylistControls();
+            }
+        }
+        catch (Exception exception) when (IsPlaylistStoreException(exception))
+        {
+            if (_rootFolder == folder && _playlist == currentPlaylist &&
+                _playlist?.Current?.Path == currentPath)
+            {
+                entry.IsMember = !newMembership;
+                await ShowPlaylistStorageErrorAsync(exception);
+            }
+        }
+        finally
+        {
+            if (_rootFolder == folder && _playlist == currentPlaylist)
+                PlaylistChooserItems.IsEnabled = true;
+        }
+    }
 
     private void QueueToggle_Click(object sender, RoutedEventArgs e) => ToggleQueuePreview();
 
@@ -1684,6 +2619,9 @@ public partial class MainWindow : Window
         _settings.Direction = DirectionBox.SelectedIndex == 1
             ? SortDirection.Descending
             : SortDirection.Ascending;
+        _settings.PlaylistDepletionBehavior = PlaylistDepletionBox.SelectedIndex == 1
+            ? PlaylistDepletionBehavior.ContinueWithUnlisted
+            : PlaylistDepletionBehavior.LoopFromBeginning;
         _settings.Transition = TransitionBox.SelectedIndex switch
         {
             1 => TransitionMode.Fade,
@@ -1698,6 +2636,24 @@ public partial class MainWindow : Window
         _settings.PreloadEnabled = PreloadBox.IsChecked == true;
         _settings.Save();
         _playlist?.SetOptions(_settings.Order, _settings.MediaFilter, _settings.Direction);
+        _ = ApplyPlaylistDepletionBehaviorAsync();
+        UpdateItemCounter();
+        UpdateQueuePreview();
+    }
+
+    private async Task ApplyPlaylistDepletionBehaviorAsync()
+    {
+        var playlist = _playlist;
+        if (playlist is null)
+            return;
+
+        await playlist.SetDepletionBehaviorAsync(_settings.PlaylistDepletionBehavior);
+        if (_playlist != playlist)
+            return;
+
+        UpdateItemCounter();
+        UpdateQueuePreview();
+        PreloadUpcoming();
     }
 
     private void ChooseFolder_Click(object sender, RoutedEventArgs e)

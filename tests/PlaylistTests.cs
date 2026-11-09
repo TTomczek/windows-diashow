@@ -311,4 +311,146 @@ public sealed class PlaylistTests
         Assert.Null(playlist.Next());
         Assert.Null(playlist.StartRandom());
     }
+
+    [Fact]
+    public void Active_playlist_filters_candidates_and_keeps_current_item()
+    {
+        var playlist = new Playlist(
+            [Image("a.jpg"), Video("b.mp4"), Image("c.jpg")],
+            PlaybackOrder.Filename,
+            MediaFilter.Both);
+
+        Assert.Equal("a.jpg", playlist.Next()!.Path);
+        playlist.SetActivePlaylist(["b.mp4"], PlaylistDepletionBehavior.LoopFromBeginning);
+
+        Assert.Equal("a.jpg", playlist.Current!.Path);
+        Assert.Equal(1, playlist.TotalCount);
+        Assert.Equal("b.mp4", playlist.Next()!.Path);
+        Assert.Equal("b.mp4", playlist.Next()!.Path);
+    }
+
+    [Fact]
+    public void Active_playlist_combines_membership_with_media_filter()
+    {
+        var playlist = new Playlist(
+            [Image("a.jpg"), Video("b.mp4"), Image("c.jpg")],
+            PlaybackOrder.Filename,
+            MediaFilter.Images);
+        playlist.SetActivePlaylist(
+            ["a.jpg", "b.mp4"],
+            PlaylistDepletionBehavior.LoopFromBeginning);
+
+        Assert.Equal(1, playlist.TotalCount);
+        Assert.Equal("a.jpg", playlist.Next()!.Path);
+        Assert.Equal("a.jpg", playlist.Next()!.Path);
+    }
+
+    [Fact]
+    public void Continue_with_unlisted_items_plays_nonmembers_once_then_repeats_playlist()
+    {
+        var playlist = new Playlist(
+            [Image("a.jpg"), Image("b.jpg"), Image("c.jpg"), Image("d.jpg")],
+            PlaybackOrder.Filename,
+            MediaFilter.Both);
+        playlist.SetActivePlaylist(
+            ["b.jpg", "d.jpg"],
+            PlaylistDepletionBehavior.ContinueWithUnlisted);
+
+        Assert.Equal(4, playlist.TotalCount);
+        Assert.Equal(
+            ["b.jpg", "d.jpg", "a.jpg", "c.jpg", "b.jpg"],
+            Enumerable.Range(0, 5).Select(_ => playlist.Next()!.Path));
+    }
+
+    [Fact]
+    public void Empty_looping_playlist_does_not_fall_back_to_folder_items()
+    {
+        var playlist = new Playlist(
+            [Image("a.jpg"), Video("b.mp4")],
+            PlaybackOrder.Filename,
+            MediaFilter.Both);
+        var current = playlist.Next();
+
+        playlist.SetActivePlaylist([], PlaylistDepletionBehavior.LoopFromBeginning);
+
+        Assert.Same(current, playlist.Current);
+        Assert.Equal(0, playlist.TotalCount);
+        Assert.Null(playlist.Next());
+    }
+
+    [Fact]
+    public void Empty_continuing_playlist_uses_all_folder_items()
+    {
+        var playlist = new Playlist(
+            [Image("a.jpg"), Video("b.mp4")],
+            PlaybackOrder.Filename,
+            MediaFilter.Both);
+        playlist.SetActivePlaylist([], PlaylistDepletionBehavior.ContinueWithUnlisted);
+
+        Assert.Equal("a.jpg", playlist.Next()!.Path);
+        Assert.Equal("b.mp4", playlist.Next()!.Path);
+        Assert.Equal("a.jpg", playlist.Next()!.Path);
+    }
+
+    [Fact]
+    public void Membership_changes_preserve_current_item_and_update_future_candidates()
+    {
+        var playlist = new Playlist(
+            [Image("a.jpg"), Image("b.jpg"), Image("c.jpg")],
+            PlaybackOrder.Filename,
+            MediaFilter.Both);
+        playlist.SetActivePlaylist(
+            ["a.jpg", "b.jpg"],
+            PlaylistDepletionBehavior.LoopFromBeginning);
+        Assert.Equal("a.jpg", playlist.Next()!.Path);
+
+        playlist.SetActivePlaylistMembership("c.jpg", true);
+        Assert.Equal("a.jpg", playlist.Current!.Path);
+        Assert.Equal(3, playlist.TotalCount);
+        Assert.Equal("b.jpg", playlist.Next()!.Path);
+        Assert.Equal("c.jpg", playlist.Next()!.Path);
+    }
+
+    [Fact]
+    public void Back_history_keeps_items_outside_the_active_playlist()
+    {
+        var playlist = new Playlist(
+            [Image("a.jpg"), Image("b.jpg"), Image("c.jpg")],
+            PlaybackOrder.Filename,
+            MediaFilter.Both);
+        Assert.Equal("a.jpg", playlist.Next()!.Path);
+        Assert.Equal("b.jpg", playlist.Next()!.Path);
+        playlist.SetActivePlaylist(
+            ["c.jpg"],
+            PlaylistDepletionBehavior.LoopFromBeginning);
+
+        Assert.Equal("a.jpg", playlist.Previous()!.Path);
+        Assert.Equal("b.jpg", playlist.Next()!.Path);
+        Assert.Equal("c.jpg", playlist.Next()!.Path);
+    }
+
+    [Fact]
+    public async Task Background_playlist_updates_preserve_current_and_ordered_membership()
+    {
+        var playlist = new Playlist(
+            [Image("a.jpg"), Image("b.jpg"), Image("c.jpg"), Image("d.jpg")],
+            PlaybackOrder.Filename,
+            MediaFilter.Both);
+        Assert.Equal("a.jpg", playlist.Next()!.Path);
+
+        await playlist.SetActivePlaylistAsync(
+            ["b.jpg"],
+            PlaylistDepletionBehavior.LoopFromBeginning);
+        Assert.Equal("a.jpg", playlist.Current!.Path);
+        Assert.Equal("b.jpg", playlist.Next()!.Path);
+
+        await playlist.SetActivePlaylistMembershipAsync("c.jpg", true);
+        Assert.Equal("b.jpg", playlist.Current!.Path);
+        Assert.Equal("c.jpg", playlist.Next()!.Path);
+
+        await playlist.SetDepletionBehaviorAsync(PlaylistDepletionBehavior.ContinueWithUnlisted);
+
+        Assert.Equal("d.jpg", playlist.Next()!.Path);
+        Assert.Equal("b.jpg", playlist.Next()!.Path);
+    }
 }
