@@ -611,7 +611,8 @@
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <Border x:Name="PlaylistRow" MinHeight="40" Margin="2"
-                                    Background="Transparent" CornerRadius="6"
+                                    Background="Transparent" BorderBrush="#55FFFFFF"
+                                    BorderThickness="1" CornerRadius="6"
                                     AutomationProperties.Name="{Binding Name}">
                                 <Grid>
                                     <Grid.RowDefinitions>

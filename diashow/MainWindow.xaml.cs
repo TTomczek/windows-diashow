@@ -2560,7 +2560,7 @@ public partial class MainWindow : Window
         var isVisible = _settings.QueuePreviewVisible;
         SetButtonIcon(
             QueueToggleButton,
-            isVisible ? "\uE70E" : "\uE70D",
+            isVisible ? "\uE70D" : "\uE70E",
             Localization.Get(isVisible ? "HideQueuePreview" : "ShowQueuePreview"));
     }
 
