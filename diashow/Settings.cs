@@ -51,6 +51,7 @@ public sealed class AppSettings
     public TransitionMode Transition { get; set; } = TransitionMode.Instant;
     public double FadeDurationSeconds { get; set; } = 0.35;
     public bool PreloadEnabled { get; set; } = true;
+    public bool ExcludeFromCapture { get; set; }
     public int PreloadCount { get; set; } = 4;
     public bool QueuePreviewVisible { get; set; } = true;
     public PlaylistDepletionBehavior PlaylistDepletionBehavior { get; set; } =

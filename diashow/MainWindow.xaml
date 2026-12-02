@@ -4,6 +4,7 @@
         Title="Diashow" Icon="{StaticResource AppIcon}" Width="1100" Height="700" Background="#101014"
         ToolTipService.IsEnabled="False"
         KeyDown="Window_KeyDown" PreviewKeyDown="Window_PreviewKeyDown" MouseMove="Window_MouseMove"
+        SourceInitialized="Window_SourceInitialized"
         Loaded="Window_Loaded" StateChanged="Window_StateChanged" Closing="Window_Closing">
     <Grid x:Name="Root" ClipToBounds="True">
         <Grid.Resources>
@@ -480,6 +481,11 @@
                 <CheckBox x:Name="PreloadBox" Content="Preload upcoming images"
                           Foreground="White" Margin="0,0,0,8"
                           Checked="SettingsControl_Changed" Unchecked="SettingsControl_Changed"/>
+                <CheckBox x:Name="ExcludeFromCaptureBox" Content="Hide Diashow from screenshots and recordings"
+                          Foreground="White" Margin="0,0,0,4"
+                          Checked="SettingsControl_Changed" Unchecked="SettingsControl_Changed"/>
+                <TextBlock x:Name="CaptureProtectionDescription" Foreground="#DDFFFFFF"
+                           FontSize="12" Margin="5,0,0,12" TextWrapping="Wrap"/>
                 <TextBlock x:Name="KeyboardShortcutsLabel" Text="Keyboard shortcuts" Foreground="White" FontSize="18"
                            Margin="0,8,0,8"/>
                 <Grid Margin="0,0,0,16">

@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
@@ -43,6 +44,8 @@ public partial class MainWindow : Window
     private const double PreviewSelectedHeight = 80;
     private const double VideoPreviewBucketSeconds = 1;
     private const int VideoPreviewCacheLimit = 32;
+    private const uint WindowDisplayAffinityNone = 0;
+    private const uint WindowDisplayAffinityExcludeFromCapture = 0x11;
     private readonly AppSettings _settings = AppSettings.Load();
     private readonly ImagePreloader _imagePreloader = new();
     private readonly VideoFrameExtractor _videoFrameExtractor = new();
@@ -154,6 +157,18 @@ public partial class MainWindow : Window
             return;
         }
         _ = LoadFolderAsync(input.Value.Folder, input.Value.StartFile);
+    }
+
+    private void Window_SourceInitialized(object? sender, EventArgs e)
+    {
+        if (!_settings.ExcludeFromCapture || TrySetWindowDisplayAffinity(true))
+            return;
+
+        _settings.ExcludeFromCapture = false;
+        _settingsUiReady = false;
+        ExcludeFromCaptureBox.IsChecked = false;
+        _settingsUiReady = true;
+        _settings.Save();
     }
 
     private void Window_StateChanged(object sender, EventArgs e)
@@ -1297,6 +1312,14 @@ public partial class MainWindow : Window
         FadeDurationLabel.Text = Localization.Get("FadeDuration");
         FadeBox.SetValue(AutomationProperties.NameProperty, Localization.Get("FadeDurationAutomation"));
         PreloadBox.Content = Localization.Get("Preload");
+        ExcludeFromCaptureBox.Content = Localization.Get("ExcludeFromCapture");
+        ExcludeFromCaptureBox.SetValue(
+            AutomationProperties.NameProperty,
+            Localization.Get("ExcludeFromCapture"));
+        CaptureProtectionDescription.Text = Localization.Get("CaptureProtectionDescription");
+        ExcludeFromCaptureBox.SetValue(
+            AutomationProperties.HelpTextProperty,
+            Localization.Get("CaptureProtectionDescription"));
         LanguageLabel.Text = Localization.Get("Language");
         LanguageBox.SetValue(AutomationProperties.NameProperty, Localization.Get("Language"));
         KeyboardShortcutsLabel.Text = Localization.Get("KeyboardShortcuts");
@@ -1389,6 +1412,7 @@ public partial class MainWindow : Window
             _ => 0
         };
         PreloadBox.IsChecked = _settings.PreloadEnabled;
+        ExcludeFromCaptureBox.IsChecked = _settings.ExcludeFromCapture;
         _settingsUiReady = true;
     }
 
@@ -1420,6 +1444,27 @@ public partial class MainWindow : Window
 
     [DllImport("user32.dll")]
     private static extern uint GetDoubleClickTime();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowDisplayAffinity(IntPtr windowHandle, uint affinity);
+
+    private bool TrySetWindowDisplayAffinity(bool excludeFromCapture)
+    {
+        var windowHandle = new WindowInteropHelper(this).Handle;
+        var affinity = excludeFromCapture
+            ? WindowDisplayAffinityExcludeFromCapture
+            : WindowDisplayAffinityNone;
+        if (SetWindowDisplayAffinity(windowHandle, affinity))
+            return true;
+
+        var error = new Win32Exception(Marshal.GetLastWin32Error());
+        Debug.WriteLine($"Could not update screen-capture protection: {error}");
+        ShowToast(
+            Localization.Get("CaptureProtection"),
+            Localization.Get("CaptureProtectionError", error.Message));
+        return false;
+    }
 
     private void Window_MouseMove(object sender, MouseEventArgs e)
     {
@@ -2582,6 +2627,20 @@ public partial class MainWindow : Window
     {
         if (!_settingsUiReady)
             return;
+
+        if (ReferenceEquals(sender, ExcludeFromCaptureBox))
+        {
+            var excludeFromCapture = ExcludeFromCaptureBox.IsChecked == true;
+            if (!TrySetWindowDisplayAffinity(excludeFromCapture))
+            {
+                _settingsUiReady = false;
+                ExcludeFromCaptureBox.IsChecked = _settings.ExcludeFromCapture;
+                _settingsUiReady = true;
+                return;
+            }
+
+            _settings.ExcludeFromCapture = excludeFromCapture;
+        }
         SaveSettingsFromUi();
     }
 
@@ -2634,6 +2693,7 @@ public partial class MainWindow : Window
             _ => TransitionMode.Instant
         };
         _settings.PreloadEnabled = PreloadBox.IsChecked == true;
+        _settings.ExcludeFromCapture = ExcludeFromCaptureBox.IsChecked == true;
         _settings.Save();
         _playlist?.SetOptions(_settings.Order, _settings.MediaFilter, _settings.Direction);
         _ = ApplyPlaylistDepletionBehaviorAsync();

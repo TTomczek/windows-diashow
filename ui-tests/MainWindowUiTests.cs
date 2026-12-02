@@ -21,6 +21,26 @@ public sealed class MainWindowUiTests : UiTestBase
     }
 
     [Fact]
+    public void Capture_protection_can_be_enabled_from_settings()
+    {
+        var bounds = MainWindow.BoundingRectangle;
+        Mouse.MoveTo(
+            bounds.X + bounds.Width / 2,
+            bounds.Y + bounds.Height - 50);
+        ClickButton("Settings");
+
+        var captureProtection = MainWindow.FindFirstDescendant(
+            cf => cf.ByName("Hide Diashow from screenshots and recordings"));
+        Assert.NotNull(captureProtection);
+        var toggle = captureProtection.Patterns.Toggle.Pattern;
+        Assert.Equal(ToggleState.Off, toggle.ToggleState);
+
+        toggle.Toggle();
+
+        WaitUntil(() => toggle.ToggleState == ToggleState.On, TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public void Paused_slideshow_advances_after_reveal_and_resume()
     {
         WaitUntil(() => HasName("1 / 2"), TimeSpan.FromSeconds(10));

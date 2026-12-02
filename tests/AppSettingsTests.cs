@@ -15,6 +15,7 @@ public sealed class AppSettingsTests
         Assert.Equal(TransitionMode.Instant, settings.Transition);
         Assert.True(settings.PreloadEnabled);
         Assert.Equal(4, settings.PreloadCount);
+        Assert.False(settings.ExcludeFromCapture);
         Assert.Null(settings.LastFolder);
     }
 
@@ -33,6 +34,7 @@ public sealed class AppSettingsTests
             Transition = TransitionMode.Fade,
             FadeDurationSeconds = 0.8,
             PreloadEnabled = false,
+            ExcludeFromCapture = true,
             PreloadCount = 9,
             LastFolder = "C:\\Pictures"
         };
@@ -49,6 +51,7 @@ public sealed class AppSettingsTests
         Assert.Equal(expected.Transition, actual.Transition);
         Assert.Equal(expected.FadeDurationSeconds, actual.FadeDurationSeconds);
         Assert.Equal(expected.PreloadEnabled, actual.PreloadEnabled);
+        Assert.Equal(expected.ExcludeFromCapture, actual.ExcludeFromCapture);
         Assert.Equal(expected.PreloadCount, actual.PreloadCount);
         Assert.Equal(expected.LastFolder, actual.LastFolder);
     }
